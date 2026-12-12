@@ -1,4 +1,4 @@
--- Helexia Hub - Update: 0.0.2 (Auto Dive > < ^ + Solo Hitbox/Reach GK Detiene y Tapa)
+-- Helexia Hub - Update: 0.0.2 (Menos Lag/Bugs + Reach GK Detiene Ball + Numeros Editables 1-100)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -19,7 +19,7 @@ local function getGuiParent()
 end
 local parentGui = getGuiParent()
 
-local GUI_NAME = "HelexiaHub_002_GKDiveOnly"
+local GUI_NAME = "HelexiaHub_002_StableReach"
 local prev = parentGui:FindFirstChild(GUI_NAME)
 if prev then
 	pcall(function()
@@ -34,15 +34,14 @@ local CONFIG = {
 	VersionText = "Update: 0.0.2",
 	SlideTriggerDistance = 17.0,
 	SlideCooldown = 0.50,
-	DiveCooldown = 0.12,
-	DiveMaxDistance = 48.0,
+	DiveCooldown = 0.14,
+	DiveMaxDistance = 45.0,
 	DefaultFOV = 70,
 	MinHitboxSize = 1,
 	MaxHitboxSize = 100,
 	DefaultHitboxSize = 65,
 	GoalAutoShootMaxDist = 52,
-	FastLoopInterval = 0.02,
-	SlowLoopInterval = 0.25,
+	SlowLoopInterval = 0.35,
 }
 
 local State = {
@@ -70,11 +69,11 @@ local State = {
 	GKBlockSize = CONFIG.DefaultHitboxSize,
 	LowGraphics = false,
 	AntiLagAll = false,
-	FOV = 70,
+	FOV = CONFIG.DefaultFOV,
 
 	LastSlide = 0,
 	LastAutoShot = 0,
-	LastGKSave = 0,
+	LastGKStop = 0,
 	LastAutoDive = 0,
 	LastDiveDir = "",
 	Running = true,
@@ -128,7 +127,7 @@ end
 clearHazeAndTint()
 
 -- ==========================================
--- DETECTOR DEL BALÓN REAL (SOLO BALL / NUNCA SHOPNPC NI REFEREE)
+-- DETECTOR RÁPIDO DEL BALÓN REAL (SIN ESCANEO PESADO)
 -- ==========================================
 local cachedBall = nil
 local lastBallScan = 0
@@ -224,9 +223,42 @@ local function isBallLikeName(part)
 	return part:IsA("Part") and part.Shape == Enum.PartType.Ball
 end
 
+local function checkContainerForBall(container, hrp, bestPart, bestScore, bestLabel)
+	if not container then return bestPart, bestScore, bestLabel end
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("BasePart") and isRealGameBall(child) and isBallLikeName(child) then
+			local low = string.lower(child.Name)
+			local isExactBall = (low == "ball" or low == "soccerball" or low == "tps")
+			local dist = hrp and (child.Position - hrp.Position).Magnitude or 999
+			local score = dist + (child.Parent == workspace and -25 or 0) + (isExactBall and -20 or 0)
+			if score < bestScore then
+				bestScore = score
+				bestPart = child
+				bestLabel = child.Name
+			end
+		elseif child:IsA("Folder") or child:IsA("Model") then
+			local lowC = string.lower(child.Name)
+			if lowC ~= "shopnpc" and lowC ~= "referee" and not child:FindFirstChildOfClass("Humanoid") then
+				for _, sub in ipairs(child:GetChildren()) do
+					if sub:IsA("BasePart") and isRealGameBall(sub) and isBallLikeName(sub) then
+						local dist = hrp and (sub.Position - hrp.Position).Magnitude or 999
+						local score = dist - 10
+						if score < bestScore then
+							bestScore = score
+							bestPart = sub
+							bestLabel = sub.Name
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestPart, bestScore, bestLabel
+end
+
 local function getActiveBall()
 	local now = os.clock()
-	if isRealGameBall(cachedBall) and (now - lastBallScan < 0.12) then
+	if isRealGameBall(cachedBall) and (now - lastBallScan < 0.25) then
 		return cachedBall
 	end
 	lastBallScan = now
@@ -243,17 +275,11 @@ local function getActiveBall()
 	local bestLabel = "Sin ball"
 	local hrp = getHRP()
 
-	for _, desc in ipairs(workspace:GetDescendants()) do
-		if desc:IsA("BasePart") and isRealGameBall(desc) and isBallLikeName(desc) then
-			local low = string.lower(desc.Name)
-			local isExactBall = (low == "ball" or low == "soccerball" or low == "tps")
-			local dist = hrp and (desc.Position - hrp.Position).Magnitude or 999
-			local score = dist + (desc.Parent == workspace and -25 or 0) + (isExactBall and -20 or 0)
-			if score < bestScore then
-				bestScore = score
-				bestPart = desc
-				bestLabel = desc.Name
-			end
+	bestPart, bestScore, bestLabel = checkContainerForBall(workspace, hrp, bestPart, bestScore, bestLabel)
+	for _, folderName in ipairs({ "Balls", "Soccer", "Game", "Field", "Match", "Arena" }) do
+		local f = workspace:FindFirstChild(folderName)
+		if f then
+			bestPart, bestScore, bestLabel = checkContainerForBall(f, hrp, bestPart, bestScore, bestLabel)
 		end
 	end
 
@@ -270,7 +296,7 @@ local function pushBall(ball, velVec)
 	end)
 end
 
-local function stopBallForGK(ball)
+local function stopBallCompletely(ball)
 	if not isRealGameBall(ball) then return end
 	safeCall(function()
 		ball.AssemblyLinearVelocity = Vector3.zero
@@ -279,12 +305,11 @@ local function stopBallForGK(ball)
 end
 
 -- ==========================================
--- PRESIONAR BOTONES REALES DEL JUEGO (<, >, ^)
+-- BOTONES <, >, ^ + ACCIONES
 -- ==========================================
 local function pressGuiButton(btn)
 	if not btn then return false end
 	local fired = false
-
 	pcall(function()
 		if typeof(firesignal) == "function" then
 			if btn.MouseButton1Down then
@@ -294,8 +319,7 @@ local function pressGuiButton(btn)
 			if btn.Activated then
 				firesignal(btn.Activated)
 				fired = true
-			end
-			if btn.MouseButton1Click then
+			elseif btn.MouseButton1Click then
 				firesignal(btn.MouseButton1Click)
 				fired = true
 			end
@@ -305,106 +329,111 @@ local function pressGuiButton(btn)
 			end
 		end
 	end)
-
 	pcall(function()
 		GuiService.SelectedObject = btn
 	end)
-
 	return fired
 end
 
-local function findGameButtonByKeywords(keywords)
+local cachedGameButtons = {}
+local lastBtnScan = 0
+
+local function scanGameGuiButtons()
+	local now = os.clock()
+	if now - lastBtnScan < 0.8 then
+		return cachedGameButtons
+	end
+	lastBtnScan = now
+
+	local list = {}
 	local pg = player:FindFirstChild("PlayerGui")
 	local hubGui = parentGui:FindFirstChild(GUI_NAME)
-	if not pg then return nil end
+	if not pg then return list end
 
 	for _, desc in ipairs(pg:GetDescendants()) do
 		if desc:IsA("GuiButton") and desc.Visible and desc.AbsoluteSize.Magnitude > 4 then
 			if not (hubGui and desc:IsDescendantOf(hubGui)) then
-				local n = string.lower(desc.Name)
-				local txt = desc:IsA("TextButton") and string.lower(desc.Text) or ""
-				local img = desc:IsA("ImageButton") and string.lower(desc.Image) or ""
-				for _, kw in ipairs(keywords) do
-					if string.find(n, kw, 1, true)
-						or string.find(txt, kw, 1, true)
-						or string.find(img, kw, 1, true) then
-						return desc
+				local txtParts = {}
+				if desc:IsA("TextButton") or desc:IsA("TextLabel") then
+					table.insert(txtParts, desc.Text)
+				end
+				for _, ch in ipairs(desc:GetChildren()) do
+					if ch:IsA("TextLabel") or ch:IsA("TextButton") then
+						table.insert(txtParts, ch.Text)
 					end
 				end
+				table.insert(list, {
+					Button = desc,
+					NameLow = string.lower(desc.Name),
+					TextCompact = string.gsub(table.concat(txtParts, " "), "%s+", ""),
+					TextLow = string.lower(table.concat(txtParts, " ")),
+					ImgLow = desc:IsA("ImageButton") and string.lower(desc.Image) or "",
+				})
+			end
+		end
+	end
+
+	cachedGameButtons = list
+	return list
+end
+
+local function findGameButtonByKeywords(keywords)
+	local btns = scanGameGuiButtons()
+	for _, entry in ipairs(btns) do
+		for _, kw in ipairs(keywords) do
+			if string.find(entry.NameLow, kw, 1, true)
+				or string.find(entry.TextLow, kw, 1, true)
+				or (entry.ImgLow ~= "" and string.find(entry.ImgLow, kw, 1, true)) then
+				return entry.Button
 			end
 		end
 	end
 	return nil
 end
 
-local function getTextFromGuiOrChild(inst)
-	local texts = {}
-	if inst:IsA("TextLabel") or inst:IsA("TextButton") then
-		table.insert(texts, inst.Text)
-	end
-	for _, sub in ipairs(inst:GetDescendants()) do
-		if sub:IsA("TextLabel") or sub:IsA("TextButton") then
-			table.insert(texts, sub.Text)
-		end
-	end
-	return table.concat(texts, " ")
-end
-
 local function findDiveArrowButton(dirName)
-	local pg = player:FindFirstChild("PlayerGui")
-	local hubGui = parentGui:FindFirstChild(GUI_NAME)
-	if not pg then return nil end
+	local btns = scanGameGuiButtons()
+	local symbols = {}
+	local names = {}
 
-	local exactSymbols = {}
-	local nameKeys = {}
 	if dirName == "LEFT" then
-		exactSymbols = { "<", "«", "‹", "◀", "◄" }
-		nameKeys = { "left", "izq", "diveleft", "jump_left", "arrowleft" }
+		symbols = { "<", "«", "‹", "◀", "◄" }
+		names = { "left", "izq", "diveleft", "jump_left", "arrowleft" }
 	elseif dirName == "RIGHT" then
-		exactSymbols = { ">", "»", "›", "▶", "►" }
-		nameKeys = { "right", "der", "diveright", "jump_right", "arrowright" }
+		symbols = { ">", "»", "›", "▶", "►" }
+		names = { "right", "der", "diveright", "jump_right", "arrowright" }
 	elseif dirName == "CENTER" then
-		exactSymbols = { "^", "∧", "▲", "▴" }
-		nameKeys = { "center", "centre", "up", "mid", "jump_up", "diveup", "arrowup" }
+		symbols = { "^", "∧", "▲", "▴" }
+		names = { "center", "centre", "up", "mid", "jump_up", "diveup", "arrowup" }
 	end
 
 	local bestBtn = nil
 	local bestScore = -1
 
-	for _, desc in ipairs(pg:GetDescendants()) do
-		if desc:IsA("GuiButton") and desc.Visible and desc.AbsoluteSize.Magnitude > 4 then
-			if not (hubGui and desc:IsDescendantOf(hubGui)) then
-				local combinedTxt = string.gsub(getTextFromGuiOrChild(desc), "%s+", "")
-				local lowTxt = string.lower(combinedTxt)
-				local lowName = string.lower(desc.Name)
-				local lowImg = desc:IsA("ImageButton") and string.lower(desc.Image) or ""
-
-				for _, sym in ipairs(exactSymbols) do
-					if combinedTxt == sym or string.find(combinedTxt, sym, 1, true) then
-						if 100 > bestScore then
-							bestScore = 100
-							bestBtn = desc
-						end
-					end
+	for _, entry in ipairs(btns) do
+		for _, sym in ipairs(symbols) do
+			if entry.TextCompact == sym or string.find(entry.TextCompact, sym, 1, true) then
+				if 100 > bestScore then
+					bestScore = 100
+					bestBtn = entry.Button
 				end
-
-				for _, k in ipairs(nameKeys) do
-					if lowName == k or string.find(lowName, k, 1, true) then
-						if 80 > bestScore then
-							bestScore = 80
-							bestBtn = desc
-						end
-					elseif lowTxt == k then
-						if 75 > bestScore then
-							bestScore = 75
-							bestBtn = desc
-						end
-					elseif lowImg ~= "" and string.find(lowImg, k, 1, true) then
-						if 55 > bestScore then
-							bestScore = 55
-							bestBtn = desc
-						end
-					end
+			end
+		end
+		for _, k in ipairs(names) do
+			if entry.NameLow == k or string.find(entry.NameLow, k, 1, true) then
+				if 80 > bestScore then
+					bestScore = 80
+					bestBtn = entry.Button
+				end
+			elseif entry.TextLow == k then
+				if 75 > bestScore then
+					bestScore = 75
+					bestBtn = entry.Button
+				end
+			elseif entry.ImgLow ~= "" and string.find(entry.ImgLow, k, 1, true) then
+				if 55 > bestScore then
+					bestScore = 55
+					bestBtn = entry.Button
 				end
 			end
 		end
@@ -413,7 +442,26 @@ local function findDiveArrowButton(dirName)
 	return bestBtn
 end
 
--- Auto Dive: detecta si el ball va a la derecha (>), izquierda (<) o centro (^) y presiona el botón correspondiente
+local function applySingleImpulse(hrp, name, velVec, lifetime)
+	if not hrp then return end
+	local old = hrp:FindFirstChild(name)
+	if old then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+	local bv = Instance.new("BodyVelocity")
+	bv.Name = name
+	bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+	bv.Velocity = velVec
+	bv.Parent = hrp
+	task.delay(lifetime or 0.11, function()
+		if bv and bv.Parent then
+			bv:Destroy()
+		end
+	end)
+end
+
 local function executeAutoDive(hrp, ball)
 	if not hrp or not isRealGameBall(ball) then return end
 
@@ -434,11 +482,9 @@ local function executeAutoDive(hrp, ball)
 	local dirName = "CENTER"
 	local centerBand = math.clamp(State.GKBlockSize * 0.05 + 2.0, 2.0, 6.5)
 	if lateralX > centerBand then
-		dirName = "RIGHT" -- Botón >
+		dirName = "RIGHT"
 	elseif lateralX < -centerBand then
-		dirName = "LEFT" -- Botón <
-	else
-		dirName = "CENTER" -- Botón ^
+		dirName = "LEFT"
 	end
 
 	local cd = (dirName == State.LastDiveDir) and (CONFIG.DiveCooldown * 1.35) or CONFIG.DiveCooldown
@@ -462,83 +508,18 @@ local function executeAutoDive(hrp, ball)
 		else
 			diveVec = hrp.CFrame.LookVector * 36 + Vector3.new(0, 12, 0)
 		end
-
-		local bv = Instance.new("BodyVelocity")
-		bv.Name = "HelexiaGKArrowDive"
-		bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-		bv.Velocity = diveVec
-		bv.Parent = hrp
-		task.delay(0.11, function()
-			if bv and bv.Parent then
-				bv:Destroy()
-			end
-		end)
+		applySingleImpulse(hrp, "HelexiaGKArrowDive", diveVec, 0.11)
 	end)
-end
-
-local function findGameSlideButton()
-	return findGameButtonByKeywords({ "slide", "barrida", "tackle" })
-end
-
-local function findGamePassButton()
-	return findGameButtonByKeywords({ "pass", "pase" })
-end
-
-local function findGameTapButton()
-	return findGameButtonByKeywords({ "tap", "touch", "foot", "dribble", "chip", "soft", "suave" })
-end
-
-local function findGameShootButton()
-	return findGameButtonByKeywords({ "shoot", "shot", "tiro", "kick", "power" })
 end
 
 local function findOpponentGoalPos(hrp, ball)
 	local origin = (ball and ball.Position) or (hrp and hrp.Position)
-	if not origin then return nil end
-
-	local bestGoalPos = nil
-	local bestScore = math.huge
-
-	for _, desc in ipairs(workspace:GetDescendants()) do
-		if not isForbiddenEntity(desc) and not isOwnHelperPart(desc) then
-			local low = string.lower(tostring(desc.Name or ""))
-			if string.find(low, "goal", 1, true)
-				or string.find(low, "porteria", 1, true)
-				or string.find(low, "portería", 1, true)
-				or string.find(low, "arco", 1, true)
-				or string.find(low, "net", 1, true) then
-				local pos = nil
-				if desc:IsA("BasePart") then
-					pos = desc.Position
-				elseif desc:IsA("Model") then
-					pos = desc:GetPivot().Position
-				end
-
-				if pos and hrp then
-					local distFromPlayer = (pos - hrp.Position).Magnitude
-					if distFromPlayer > 14 then
-						local toGoal = Vector3.new(pos.X - hrp.Position.X, 0, pos.Z - hrp.Position.Z)
-						local align = (toGoal.Magnitude > 0.1) and hrp.CFrame.LookVector:Dot(toGoal.Unit) or 0
-						local score = distFromPlayer - (align * 25)
-						if score < bestScore then
-							bestScore = score
-							bestGoalPos = pos
-						end
-					end
-				end
-			end
-		end
+	if not origin or not hrp then return nil end
+	local look = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+	if look.Magnitude < 0.1 then
+		look = Vector3.new(0, 0, -1)
 	end
-
-	if not bestGoalPos and hrp then
-		local look = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
-		if look.Magnitude < 0.1 then
-			look = Vector3.new(0, 0, -1)
-		end
-		bestGoalPos = hrp.Position + look.Unit * 32
-	end
-
-	return bestGoalPos
+	return hrp.Position + look.Unit * 32
 end
 
 local function tiroPotente(targetGoalPos)
@@ -546,23 +527,19 @@ local function tiroPotente(targetGoalPos)
 	local ball = getActiveBall()
 	if not hrp or not isRealGameBall(ball) then return end
 
-	local shootBtn = findGameShootButton()
+	local shootBtn = findGameButtonByKeywords({ "shoot", "shot", "tiro", "kick", "power" })
 	if shootBtn then
 		pressGuiButton(shootBtn)
 	end
 
 	local goalPos = targetGoalPos or findOpponentGoalPos(hrp, ball)
-	local dir = nil
+	local dir = (hrp.CFrame.LookVector + Vector3.new(0, 0.22, 0)).Unit
 	if goalPos then
 		local delta = Vector3.new(goalPos.X - ball.Position.X, 0, goalPos.Z - ball.Position.Z)
 		if delta.Magnitude > 0.2 then
 			dir = (delta.Unit + Vector3.new(0, 0.24, 0)).Unit
 		end
 	end
-	if not dir then
-		dir = (hrp.CFrame.LookVector + Vector3.new(0, 0.22, 0)).Unit
-	end
-
 	pushBall(ball, dir * (112 * State.ShotPower))
 end
 
@@ -572,36 +549,18 @@ local function findNearestTeammatePos()
 
 	local bestPos = nil
 	local bestDist = math.huge
-
 	for _, other in ipairs(Players:GetPlayers()) do
 		if other ~= player then
 			local otherHRP = getHRP(other)
 			if otherHRP then
-				local sameTeam = (player.Team == nil and other.Team == nil) or (player.Team == other.Team)
 				local dist = (otherHRP.Position - hrp.Position).Magnitude
-				if sameTeam and dist < bestDist then
+				if dist < bestDist then
 					bestDist = dist
 					bestPos = otherHRP.Position
 				end
 			end
 		end
 	end
-
-	if not bestPos then
-		for _, other in ipairs(Players:GetPlayers()) do
-			if other ~= player then
-				local otherHRP = getHRP(other)
-				if otherHRP then
-					local dist = (otherHRP.Position - hrp.Position).Magnitude
-					if dist < bestDist then
-						bestDist = dist
-						bestPos = otherHRP.Position
-					end
-				end
-			end
-		end
-	end
-
 	return bestPos
 end
 
@@ -610,7 +569,7 @@ local function autoPase(specificTargetPos)
 	local ball = getActiveBall()
 	if not hrp or not isRealGameBall(ball) then return end
 
-	local passBtn = findGamePassButton()
+	local passBtn = findGameButtonByKeywords({ "pass", "pase" })
 	if passBtn then
 		pressGuiButton(passBtn)
 	end
@@ -620,8 +579,7 @@ local function autoPase(specificTargetPos)
 		local delta = dest - ball.Position
 		local flatDir = Vector3.new(delta.X, 0, delta.Z)
 		if flatDir.Magnitude > 0.1 then
-			local vel = flatDir.Unit * math.clamp(flatDir.Magnitude * 1.4, 22, 56) + Vector3.new(0, 2.5, 0)
-			pushBall(ball, vel)
+			pushBall(ball, flatDir.Unit * math.clamp(flatDir.Magnitude * 1.4, 22, 56) + Vector3.new(0, 2.5, 0))
 		end
 	end
 end
@@ -631,13 +589,11 @@ local function autoAutoPase()
 	local ball = getActiveBall()
 	if not hrp or not isRealGameBall(ball) then return end
 
-	local tapBtn = findGameTapButton() or findGamePassButton()
+	local tapBtn = findGameButtonByKeywords({ "tap", "touch", "foot", "dribble", "chip", "pass", "pase" })
 	if tapBtn then
 		pressGuiButton(tapBtn)
 	end
-
-	local dir = (hrp.CFrame.LookVector + Vector3.new(0, 0.04, 0)).Unit
-	pushBall(ball, dir * 11)
+	pushBall(ball, (hrp.CFrame.LookVector + Vector3.new(0, 0.04, 0)).Unit * 11)
 end
 
 local function perseguirBalonReal()
@@ -653,34 +609,13 @@ local function perseguirBalonReal()
 		if flatToBall.Magnitude > 0.2 then
 			hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flatToBall.Unit)
 		end
-
 		if dist > 2.0 then
-			local bv = Instance.new("BodyVelocity")
-			bv.Name = "HelexiaChaseRealBall"
-			bv.MaxForce = Vector3.new(1e5, 0, 1e5)
-			bv.Velocity = flatToBall.Unit * math.clamp(dist * 4.0, 30, 68)
-			bv.Parent = hrp
-			task.delay(0.13, function()
-				if bv and bv.Parent then
-					bv:Destroy()
-				end
-			end)
+			applySingleImpulse(hrp, "HelexiaChaseRealBall", flatToBall.Unit * math.clamp(dist * 4.0, 30, 68), 0.12)
 		end
 	end)
 
 	if dist <= 6.2 then
-		local goalPos = findOpponentGoalPos(hrp, ball)
-		local strikeDir = nil
-		if goalPos then
-			local gDelta = Vector3.new(goalPos.X - ball.Position.X, 0, goalPos.Z - ball.Position.Z)
-			if gDelta.Magnitude > 0.2 then
-				strikeDir = (gDelta.Unit + Vector3.new(0, 0.22, 0)).Unit
-			end
-		end
-		if not strikeDir then
-			strikeDir = (hrp.CFrame.LookVector + Vector3.new(0, 0.20, 0)).Unit
-		end
-		pushBall(ball, strikeDir * (92 * State.ShotPower))
+		pushBall(ball, (hrp.CFrame.LookVector + Vector3.new(0, 0.20, 0)).Unit * (92 * State.ShotPower))
 	end
 end
 
@@ -692,12 +627,10 @@ local function doSlide(ignoreCooldown, targetBall)
 	State.LastSlide = now
 
 	local hrp = getHRP()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum then return end
-
+	if not hrp then return end
 	local ball = isRealGameBall(targetBall) and targetBall or getActiveBall()
 	local slideDir = hrp.CFrame.LookVector
+
 	if isRealGameBall(ball) then
 		local toBall = Vector3.new(ball.Position.X - hrp.Position.X, 0, ball.Position.Z - hrp.Position.Z)
 		if toBall.Magnitude > 0.3 then
@@ -708,66 +641,21 @@ local function doSlide(ignoreCooldown, targetBall)
 		end
 	end
 
-	pressGuiButton(findGameSlideButton())
+	local slideBtn = findGameButtonByKeywords({ "slide", "barrida", "tackle" })
+	if slideBtn then
+		pressGuiButton(slideBtn)
+	end
 
 	safeCall(function()
-		local bv = Instance.new("BodyVelocity")
-		bv.Name = "HelexiaSlideBoost"
-		bv.MaxForce = Vector3.new(1e5, 0, 1e5)
-		bv.Velocity = slideDir * 46
-		bv.Parent = hrp
-
+		applySingleImpulse(hrp, "HelexiaSlideBoost", slideDir * 46, 0.18)
 		if isRealGameBall(ball) and (ball.Position - hrp.Position).Magnitude <= 9.0 then
 			pushBall(ball, slideDir * 24 + Vector3.new(0, 4, 0))
 		end
-
-		task.delay(0.20, function()
-			if bv and bv.Parent then
-				bv:Destroy()
-			end
-		end)
 	end)
 end
 
-local function getPlayerFromScreenPos(screenPos)
-	local cam = workspace.CurrentCamera
-	if not cam then return nil end
-
-	local ray = cam:ViewportPointToRay(screenPos.X, screenPos.Y)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	if player.Character then
-		params.FilterDescendantsInstances = { player.Character }
-	end
-
-	local result = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
-	if result and result.Instance then
-		for _, other in ipairs(Players:GetPlayers()) do
-			if other ~= player and other.Character and result.Instance:IsDescendantOf(other.Character) then
-				return other
-			end
-		end
-	end
-	return nil
-end
-
-track(UserInputService.InputBegan:Connect(function(input)
-	if not State.Running or not State.Loaded then return end
-	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-		if State.AutoPassAutoMode then
-			local targetPlr = getPlayerFromScreenPos(input.Position)
-			if targetPlr then
-				local tHRP = getHRP(targetPlr)
-				if tHRP then
-					autoPase(tHRP.Position)
-				end
-			end
-		end
-	end
-end))
-
 -- ==========================================
--- SOLO HITBOX / REACH DEL GK (DETIENE Y TAPA EL BALL / SIN PERSEGUIR)
+-- REACH DEL GK: DETIENE EL BALL AL TOCAR LA REACH
 -- ==========================================
 local gkBlockPart = Instance.new("Part")
 gkBlockPart.Name = "HelexiaGKShieldBlock"
@@ -782,26 +670,12 @@ gkBlockPart.CanQuery = false
 gkBlockPart.CastShadow = false
 gkBlockPart.Parent = nil
 
-local function gkStopAndCatchBall(hrp, ball, interceptPos)
-	if not isRealGameBall(ball) then return end
-	if os.clock() - State.LastGKSave < 0.06 then return end
-	State.LastGKSave = os.clock()
-
-	safeCall(function()
-		-- Detiene el balón al tocar la hitbox/reach del GK para que lo tape en su posición
-		stopBallForGK(ball)
-
-		-- Encara el GK hacia el balón detenido sin perseguirlo por todo el campo
-		if hrp and interceptPos then
-			local lookTarget = Vector3.new(interceptPos.X, hrp.Position.Y, interceptPos.Z)
-			if (lookTarget - hrp.Position).Magnitude > 0.15 then
-				hrp.CFrame = CFrame.lookAt(hrp.Position, lookTarget)
-			end
-		end
-	end)
+local function getGKReachRadius()
+	local scale = math.clamp(State.GKBlockSize, CONFIG.MinHitboxSize, CONFIG.MaxHitboxSize)
+	return math.clamp(scale * 0.42 + 4.5, 4.5, 46.5)
 end
 
-local function updateGKHitbox()
+local function updateGKReach()
 	local hrp = State.Loaded and getHRP() or nil
 	local ball = State.Loaded and getActiveBall() or nil
 	if not State.Running or not State.Loaded or not State.GKBlockEnabled or not hrp or not isRealGameBall(ball) then
@@ -813,37 +687,51 @@ local function updateGKHitbox()
 
 	safeCall(function()
 		local scale = math.clamp(State.GKBlockSize, CONFIG.MinHitboxSize, CONFIG.MaxHitboxSize)
+		local reachRadius = getGKReachRadius()
 		local w = math.clamp(scale * 0.78 + 5.0, 5.0, 83.0)
 		local h = math.clamp(scale * 0.48 + 5.5, 5.5, 53.5)
 		local depth = math.clamp(scale * 0.10 + 4.5, 4.5, 14.5)
-		gkBlockPart.Size = Vector3.new(w, h, depth)
 
+		gkBlockPart.Size = Vector3.new(w, h, depth)
 		local blockCFrame = hrp.CFrame * CFrame.new(0, h * 0.20, -2.5)
 		gkBlockPart.CFrame = blockCFrame
 		gkBlockPart.Parent = workspace
 
 		local vel = ball.AssemblyLinearVelocity
 		local ballRadius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
+		local distNow = (ball.Position - hrp.Position).Magnitude
+		local predPos = ball.Position + vel * 0.08
+		local distPred = (predPos - hrp.Position).Magnitude
+
 		local halfW = w * 0.5 + ballRadius + 1.2
 		local halfH = h * 0.5 + ballRadius + 1.2
 		local halfD = depth * 0.5 + ballRadius + 1.5
+		local locNow = blockCFrame:PointToObjectSpace(ball.Position)
+		local locPred = blockCFrame:PointToObjectSpace(predPos)
 
-		local steps = { 0, 0.04, 0.08, 0.12, 0.16 }
-		for _, dt in ipairs(steps) do
-			local samplePos = ball.Position + vel * dt
-			local loc = blockCFrame:PointToObjectSpace(samplePos)
-			if math.abs(loc.X) <= halfW
-				and math.abs(loc.Y) <= halfH
-				and math.abs(loc.Z) <= halfD then
-				gkStopAndCatchBall(hrp, ball, samplePos)
-				break
+		local insideBox = (math.abs(locNow.X) <= halfW and math.abs(locNow.Y) <= halfH and math.abs(locNow.Z) <= halfD)
+			or (math.abs(locPred.X) <= halfW and math.abs(locPred.Y) <= halfH and math.abs(locPred.Z) <= halfD)
+		local insideReach = (distNow <= (reachRadius + ballRadius)) or (distPred <= (reachRadius + ballRadius))
+
+		if insideBox or insideReach then
+			stopBallCompletely(ball)
+			if os.clock() - State.LastGKStop >= 0.04 then
+				State.LastGKStop = os.clock()
+				local holdPos = hrp.Position + hrp.CFrame.LookVector * math.min(distNow, 3.2) + Vector3.new(0, 0.3, 0)
+				if (ball.Position - hrp.Position).Magnitude > 3.6 then
+					ball.CFrame = CFrame.new(holdPos)
+				end
+				local flatTarget = Vector3.new(ball.Position.X, hrp.Position.Y, ball.Position.Z)
+				if (flatTarget - hrp.Position).Magnitude > 0.15 then
+					hrp.CFrame = CFrame.lookAt(hrp.Position, flatTarget)
+				end
 			end
 		end
 	end)
 end
 
 -- ==========================================
--- TRANSPORTANSE, VISUALES LIMPIOS Y QUITAR LAG
+-- TRANSPORTANSE, VISUALES Y QUITAR LAG
 -- ==========================================
 local function tpToBall()
 	local hrp = getHRP()
@@ -996,58 +884,53 @@ local function updateBallAndLandingVisuals()
 	end)
 end
 
-local function setLowGraphics(enabled)
-	State.LowGraphics = enabled
+local function optimizeMapObjects(cleanParticlesAndShadows, simplifyMaterials)
 	safeCall(function()
 		clearHazeAndTint()
-		if enabled then
-			Lighting.GlobalShadows = false
+		Lighting.GlobalShadows = false
+		if simplifyMaterials then
 			Lighting.EnvironmentSpecularScale = 0
 			Lighting.EnvironmentDiffuseScale = 0
-			for _, desc in ipairs(workspace:GetDescendants()) do
-				if desc:IsA("BasePart") then
-					desc.CastShadow = false
-					if desc.Material ~= Enum.Material.Neon and desc.Material ~= Enum.Material.ForceField then
-						desc.Material = Enum.Material.SmoothPlastic
-					end
-				elseif desc:IsA("Decal") or desc:IsA("Texture") then
-					desc.Transparency = 1
+		end
+		for _, desc in ipairs(workspace:GetDescendants()) do
+			if cleanParticlesAndShadows and (desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles")) then
+				desc.Enabled = false
+			elseif desc:IsA("BasePart") then
+				desc.CastShadow = false
+				if simplifyMaterials and desc.Material ~= Enum.Material.Neon and desc.Material ~= Enum.Material.ForceField then
+					desc.Material = Enum.Material.SmoothPlastic
 				end
+			elseif simplifyMaterials and (desc:IsA("Decal") or desc:IsA("Texture")) then
+				desc.Transparency = 1
 			end
-		else
-			Lighting.GlobalShadows = true
 		end
 	end)
 end
 
+local function setLowGraphics(enabled)
+	State.LowGraphics = enabled
+	if enabled then
+		optimizeMapObjects(false, true)
+	else
+		safeCall(function()
+			Lighting.GlobalShadows = true
+		end)
+	end
+end
+
 local function setAntiLagAll(enabled)
 	State.AntiLagAll = enabled
-	safeCall(function()
-		clearHazeAndTint()
-		if enabled then
-			Lighting.GlobalShadows = false
-			Lighting.EnvironmentSpecularScale = 0
-			Lighting.EnvironmentDiffuseScale = 0
-			for _, desc in ipairs(workspace:GetDescendants()) do
-				if desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles") then
-					desc.Enabled = false
-				elseif desc:IsA("BasePart") then
-					desc.CastShadow = false
-					if desc.Material ~= Enum.Material.Neon and desc.Material ~= Enum.Material.ForceField then
-						desc.Material = Enum.Material.SmoothPlastic
-					end
-				elseif desc:IsA("Decal") or desc:IsA("Texture") then
-					desc.Transparency = 1
-				end
-			end
-		else
+	if enabled then
+		optimizeMapObjects(true, true)
+	else
+		safeCall(function()
 			for _, desc in ipairs(workspace:GetDescendants()) do
 				if desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles") then
 					desc.Enabled = true
 				end
 			end
-		end
-	end)
+		end)
+	end
 end
 
 track(player.CharacterAdded:Connect(function()
@@ -1062,7 +945,7 @@ track(player.CharacterAdded:Connect(function()
 end))
 
 -- ==========================================
--- ARRASTRE CON CANDADO (CERRADO = FIJO, ABIERTO = SE MUEVE)
+-- ARRASTRE CON CANDADO
 -- ==========================================
 local function bindLockableDrag(dragHandle, moveTarget, isLockedFn)
 	local dragging = false
@@ -1070,12 +953,7 @@ local function bindLockableDrag(dragHandle, moveTarget, isLockedFn)
 	local moved = false
 
 	track(dragHandle.InputBegan:Connect(function(input)
-		if not State.Running then return end
-		if isLockedFn() then
-			dragging = false
-			moved = false
-			return
-		end
+		if not State.Running or isLockedFn() then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			moved = false
@@ -1116,7 +994,7 @@ local function makeMovable(handle, target)
 end
 
 -- ==========================================
--- INTERFAZ PRINCIPAL + BOTONES FLOTANTES SINCRONIZADOS
+-- INTERFAZ PRINCIPAL + BOTONES FLOTANTES
 -- ==========================================
 local gui = Instance.new("ScreenGui")
 gui.Name = GUI_NAME
@@ -1253,7 +1131,6 @@ local function createCornerLockedButton(namePrefix, baseLabel, initPos, accentCo
 			stroke.Color = accentColor
 			return
 		end
-
 		local isOn = getStateFn and getStateFn() or false
 		if isOn then
 			btn.Text = baseLabel .. ": ON"
@@ -1288,9 +1165,7 @@ local function createCornerLockedButton(namePrefix, baseLabel, initPos, accentCo
 	end)
 
 	btn.MouseButton1Click:Connect(function()
-		if not locked and wasDragged() then
-			return
-		end
+		if not locked and wasDragged() then return end
 		if isToggleMode and setStateFn then
 			local nextVal = not (getStateFn and getStateFn() or false)
 			setStateFn(nextVal, true)
@@ -1315,101 +1190,43 @@ end
 local setAutoDiveState, setAutoPassState, setAutoAutoPassState, setChaseBallState, setAutoSlideState
 
 local powerShotBtn = createCornerLockedButton(
-	"PowerShot",
-	"Tiro potente",
-	UDim2.new(0.73, 0, 0.24, 0),
-	Color3.fromRGB(72, 219, 148),
-	false,
-	nil,
-	nil,
-	function()
-		tiroPotente()
-	end
+	"PowerShot", "Tiro potente", UDim2.new(0.73, 0, 0.24, 0),
+	Color3.fromRGB(72, 219, 148), false, nil, nil, function() tiroPotente() end
 )
 
 local autoDiveBtn = createCornerLockedButton(
-	"AutoDive",
-	"Auto Dive > < ^",
-	UDim2.new(0.73, 0, 0.36, 0),
-	Color3.fromRGB(72, 219, 148),
-	true,
-	function()
-		return State.AutoDiveEnabled
-	end,
-	function(val, syncCard)
-		if setAutoDiveState then
-			setAutoDiveState(val, syncCard)
-		end
-	end,
-	nil
+	"AutoDive", "Auto Dive > < ^", UDim2.new(0.73, 0, 0.36, 0),
+	Color3.fromRGB(72, 219, 148), true,
+	function() return State.AutoDiveEnabled end,
+	function(val, syncCard) if setAutoDiveState then setAutoDiveState(val, syncCard) end end, nil
 )
 
 local autoPassBtn = createCornerLockedButton(
-	"AutoPass",
-	"Auto pase",
-	UDim2.new(0.73, 0, 0.48, 0),
-	Color3.fromRGB(80, 175, 255),
-	true,
-	function()
-		return State.AutoPassAutoMode
-	end,
-	function(val, syncCard)
-		if setAutoPassState then
-			setAutoPassState(val, syncCard)
-		end
-	end,
-	nil
+	"AutoPass", "Auto pase", UDim2.new(0.73, 0, 0.48, 0),
+	Color3.fromRGB(80, 175, 255), true,
+	function() return State.AutoPassAutoMode end,
+	function(val, syncCard) if setAutoPassState then setAutoPassState(val, syncCard) end end, nil
 )
 
 local autoAutoPassBtn = createCornerLockedButton(
-	"AutoAutoPass",
-	"Auto auto pase",
-	UDim2.new(0.57, 0, 0.24, 0),
-	Color3.fromRGB(245, 185, 65),
-	true,
-	function()
-		return State.AutoAutoPassAutoMode
-	end,
-	function(val, syncCard)
-		if setAutoAutoPassState then
-			setAutoAutoPassState(val, syncCard)
-		end
-	end,
-	nil
+	"AutoAutoPass", "Auto auto pase", UDim2.new(0.57, 0, 0.24, 0),
+	Color3.fromRGB(245, 185, 65), true,
+	function() return State.AutoAutoPassAutoMode end,
+	function(val, syncCard) if setAutoAutoPassState then setAutoAutoPassState(val, syncCard) end end, nil
 )
 
 local chaseBallBtn = createCornerLockedButton(
-	"ChaseRealBall",
-	"Perseguir balón",
-	UDim2.new(0.57, 0, 0.36, 0),
-	Color3.fromRGB(80, 210, 255),
-	true,
-	function()
-		return State.ChaseBallAutoMode
-	end,
-	function(val, syncCard)
-		if setChaseBallState then
-			setChaseBallState(val, syncCard)
-		end
-	end,
-	nil
+	"ChaseRealBall", "Perseguir balón", UDim2.new(0.57, 0, 0.36, 0),
+	Color3.fromRGB(80, 210, 255), true,
+	function() return State.ChaseBallAutoMode end,
+	function(val, syncCard) if setChaseBallState then setChaseBallState(val, syncCard) end end, nil
 )
 
 local autoSlideBtn = createCornerLockedButton(
-	"AutoSlideBtn",
-	"Auto barrida",
-	UDim2.new(0.57, 0, 0.48, 0),
-	Color3.fromRGB(255, 125, 95),
-	true,
-	function()
-		return State.AutoSlideEnabled
-	end,
-	function(val, syncCard)
-		if setAutoSlideState then
-			setAutoSlideState(val, syncCard)
-		end
-	end,
-	nil
+	"AutoSlideBtn", "Auto barrida", UDim2.new(0.57, 0, 0.48, 0),
+	Color3.fromRGB(255, 125, 95), true,
+	function() return State.AutoSlideEnabled end,
+	function(val, syncCard) if setAutoSlideState then setAutoSlideState(val, syncCard) end end, nil
 )
 
 local main = Instance.new("Frame")
@@ -1666,19 +1483,15 @@ closeModalBtn.MouseButton1Click:Connect(function()
 end)
 
 track(Players.PlayerAdded:Connect(function()
-	if playerListModal.Visible then
-		rebuildServerPlayerList()
-	end
+	if playerListModal.Visible then rebuildServerPlayerList() end
 end))
 
 track(Players.PlayerRemoving:Connect(function()
-	if playerListModal.Visible then
-		rebuildServerPlayerList()
-	end
+	if playerListModal.Visible then rebuildServerPlayerList() end
 end))
 
 -- ==========================================
--- COMPONENTES DE TARJETAS SINCRONIZADAS CON BOTONES
+-- COMPONENTES DE TARJETAS (INCLUYE NÚMEROS EDITABLES 1-100)
 -- ==========================================
 local allCards = {}
 
@@ -1774,7 +1587,7 @@ local function makeSliderCard(titleStr, descStr, tabName, minVal, maxVal, initVa
 	stroke.Parent = card
 
 	local tLbl = Instance.new("TextLabel")
-	tLbl.Size = UDim2.new(1, -65, 0, 18)
+	tLbl.Size = UDim2.new(1, -74, 0, 18)
 	tLbl.Position = UDim2.fromOffset(10, 6)
 	tLbl.BackgroundTransparency = 1
 	tLbl.Text = titleStr
@@ -1784,19 +1597,27 @@ local function makeSliderCard(titleStr, descStr, tabName, minVal, maxVal, initVa
 	tLbl.TextXAlignment = Enum.TextXAlignment.Left
 	tLbl.Parent = card
 
-	local valBox = Instance.new("TextLabel")
-	valBox.Size = UDim2.fromOffset(42, 20)
-	valBox.Position = UDim2.new(1, -52, 0, 6)
-	valBox.BackgroundColor3 = Color3.fromRGB(40, 46, 56)
+	-- Cuadro numérico editable (1 a 100) independiente de la barra
+	local valBox = Instance.new("TextBox")
+	valBox.Size = UDim2.fromOffset(48, 22)
+	valBox.Position = UDim2.new(1, -58, 0, 5)
+	valBox.BackgroundColor3 = Color3.fromRGB(42, 48, 59)
 	valBox.Text = tostring(initVal)
+	valBox.PlaceholderText = "1-100"
 	valBox.TextColor3 = Color3.fromRGB(72, 219, 148)
 	valBox.Font = Enum.Font.GothamBold
 	valBox.TextSize = 11
+	valBox.ClearTextOnFocus = true
 	valBox.Parent = card
 	Instance.new("UICorner", valBox).CornerRadius = UDim.new(0, 5)
 
+	local valStroke = Instance.new("UIStroke")
+	valStroke.Color = Color3.fromRGB(72, 219, 148)
+	valStroke.Thickness = 1
+	valStroke.Parent = valBox
+
 	local dLbl = Instance.new("TextLabel")
-	dLbl.Size = UDim2.new(1, -64, 0, 14)
+	dLbl.Size = UDim2.new(1, -72, 0, 14)
 	dLbl.Position = UDim2.fromOffset(10, 23)
 	dLbl.BackgroundTransparency = 1
 	dLbl.Text = descStr
@@ -1831,14 +1652,31 @@ local function makeSliderCard(titleStr, descStr, tabName, minVal, maxVal, initVa
 	thumb.Parent = bg
 	Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
 
+	local currentValue = initVal
+
+	local function setExactValue(rawVal, updateTextBox)
+		local v = math.clamp(math.floor((tonumber(rawVal) or currentValue) + 0.5), minVal, maxVal)
+		currentValue = v
+		local r = (v - minVal) / (maxVal - minVal)
+		fill.Size = UDim2.new(r, 0, 1, 0)
+		thumb.Position = UDim2.new(r, 0, 0.5, 0)
+		if updateTextBox then
+			valBox.Text = tostring(v)
+		end
+		onChange(v)
+	end
+
+	track(valBox.FocusLost:Connect(function()
+		if not State.Running then return end
+		local parsed = tonumber(string.match(valBox.Text, "%-?%d+"))
+		setExactValue(parsed ~= nil and parsed or currentValue, true)
+	end))
+
 	local draggingSlider = false
 	local function applyX(posX)
 		local r = math.clamp((posX - bg.AbsolutePosition.X) / bg.AbsoluteSize.X, 0, 1)
 		local v = math.floor(minVal + r * (maxVal - minVal) + 0.5)
-		valBox.Text = tostring(v)
-		fill.Size = UDim2.new(r, 0, 1, 0)
-		thumb.Position = UDim2.new(r, 0, 0.5, 0)
-		onChange(v)
+		setExactValue(v, true)
 	end
 
 	track(bg.InputBegan:Connect(function(input)
@@ -1927,7 +1765,7 @@ local function makeActionCard(titleStr, descStr, btnText, tabName, onClick)
 end
 
 -- ==========================================
--- SETTERS CENTRALIZADOS (OPCIÓN ACTIVA BOTÓN + ESTADO ON / OFF)
+-- SETTERS SINCRONIZADOS
 -- ==========================================
 setAutoDiveState = function(val, syncCard)
 	State.AutoDiveEnabled = val
@@ -1990,7 +1828,7 @@ setAutoSlideState = function(val, syncCard)
 end
 
 -- ==========================================
--- PESTAÑA: JUGABILIDAD
+-- PESTAÑAS
 -- ==========================================
 makeToggleCard("AutoDive", "Auto Dive (> < ^)", "Presiona > derecha, < izquierda o ^ centro según el ball", "Jugabilidad", false, function(enabled)
 	setAutoDiveState(enabled, false)
@@ -2025,16 +1863,13 @@ makeActionCard("Barrida directa", "Activa la barrida al instante hacia el ball r
 	doSlide(true)
 end)
 
--- ==========================================
--- PESTAÑA: HITBOX/REACH (SOLO GK 1 A 100)
--- ==========================================
-makeToggleCard(nil, "Hitbox / Reach GK", "Detiene el ball y permite que el GK lo tape (sin perseguir)", "Hitbox/Reach", true, function(enabled)
+makeToggleCard(nil, "Reach del GK", "Detiene el ball al tocar la Reach del GK", "Hitbox/Reach", true, function(enabled)
 	State.GKBlockEnabled = enabled
 end)
 
 makeSliderCard(
-	"Hitbox / Reach GK (1 a 100)",
-	"Tamaño de la hitbox/reach del GK sobre el ball (1 a 100)",
+	"Reach GK (1 a 100)",
+	"Escribe un número (1-100) o mueve la barra para detener el ball",
 	"Hitbox/Reach",
 	CONFIG.MinHitboxSize,
 	CONFIG.MaxHitboxSize,
@@ -2044,9 +1879,6 @@ makeSliderCard(
 	end
 )
 
--- ==========================================
--- PESTAÑA: TRANSPORTANSE
--- ==========================================
 makeActionCard("TP al balón", "Teletransporta al ball real de partida", "Ir Balón", "Transportanse", function()
 	tpToBall()
 end)
@@ -2056,9 +1888,6 @@ makeActionCard("TP Jugador", "Muestra jugadores del server para teletransportart
 	playerListModal.Visible = not playerListModal.Visible
 end)
 
--- ==========================================
--- PESTAÑA: VISUALES
--- ==========================================
 makeToggleCard(nil, "Visual balón", "Marca el ball real sin velo blanco", "Visuales", false, function(enabled)
 	State.BallVisuals = enabled
 	updateBallAndLandingVisuals()
@@ -2074,9 +1903,6 @@ makeToggleCard(nil, "Visual jugadores", "Resalta visualmente a los jugadores en 
 	updatePlayerVisuals()
 end)
 
--- ==========================================
--- PESTAÑA: QUITAR LAG (2 OPCIONES)
--- ==========================================
 makeToggleCard(nil, "Bajar gráficos", "Quita neblina, sombras y texturas pesadas", "Quitar lag", false, function(enabled)
 	setLowGraphics(enabled)
 end)
@@ -2085,10 +1911,7 @@ makeToggleCard(nil, "Quitar todo el lag", "Apaga partículas, efectos pesados y 
 	setAntiLagAll(enabled)
 end)
 
--- ==========================================
--- PESTAÑA: JUGADOR
--- ==========================================
-makeSliderCard("FOV", "Barra de campo de visión (1 a 100)", "Jugador", 1, 100, 70, function(v)
+makeSliderCard("FOV", "Escribe un número (1-100) o mueve la barra", "Jugador", 1, 100, CONFIG.DefaultFOV, function(v)
 	State.FOV = v
 	safeCall(function()
 		if workspace.CurrentCamera then
@@ -2166,7 +1989,7 @@ closeMenuBtn.MouseButton1Click:Connect(function()
 end)
 
 task.spawn(function()
-	for i = 1, 100, 20 do
+	for i = 1, 100, 25 do
 		if not State.Running then return end
 		barFill.Size = UDim2.new(i / 100, 0, 1, 0)
 		percentLabel.Text = "Cargando... " .. tostring(i) .. "%"
@@ -2195,51 +2018,47 @@ task.spawn(function()
 	autoSlideBtn.RefreshState()
 end)
 
-task.spawn(function()
-	while State.Running do
-		if State.Loaded then
-			pcall(updateBallAndLandingVisuals)
-			pcall(updateGKHitbox)
+local lastFastTick = 0
+track(RunService.Heartbeat:Connect(function()
+	if not State.Running or not State.Loaded then return end
+	local now = os.clock()
+	if (now - lastFastTick) < 0.03 then return end
+	lastFastTick = now
 
-			if State.PlayerVisuals then
-				pcall(updatePlayerVisuals)
-			end
+	pcall(updateGKReach)
+	pcall(updateBallAndLandingVisuals)
+	if State.PlayerVisuals then
+		pcall(updatePlayerVisuals)
+	end
 
-			local hrp = getHRP()
-			local ball = getActiveBall()
-			if hrp and isRealGameBall(ball) then
-				local dist = (hrp.Position - ball.Position).Magnitude
+	local hrp = getHRP()
+	local ball = getActiveBall()
+	if hrp and isRealGameBall(ball) then
+		local dist = (hrp.Position - ball.Position).Magnitude
 
-				if State.AutoDiveEnabled then
-					pcall(executeAutoDive, hrp, ball)
-				end
-
-				if State.AutoSlideEnabled and dist <= CONFIG.SlideTriggerDistance then
-					pcall(doSlide, false, ball)
-				end
-
-				if State.AutoAutoPassAutoMode and dist <= 6.5 then
-					pcall(autoAutoPase)
-				end
-
-				if State.ChaseBallAutoMode and dist <= 45 then
-					pcall(perseguirBalonReal)
-				end
-
-				if State.AutoGoalPowerShot and dist <= 7.5 then
-					local goalPos = findOpponentGoalPos(hrp, ball)
-					if goalPos and (goalPos - hrp.Position).Magnitude <= CONFIG.GoalAutoShootMaxDist then
-						if os.clock() - State.LastAutoShot >= 0.45 then
-							State.LastAutoShot = os.clock()
-							pcall(tiroPotente, goalPos)
-						end
-					end
+		if State.AutoDiveEnabled then
+			pcall(executeAutoDive, hrp, ball)
+		end
+		if State.AutoSlideEnabled and dist <= CONFIG.SlideTriggerDistance then
+			pcall(doSlide, false, ball)
+		end
+		if State.AutoAutoPassAutoMode and dist <= 6.5 then
+			pcall(autoAutoPase)
+		end
+		if State.ChaseBallAutoMode and dist <= 45 then
+			pcall(perseguirBalonReal)
+		end
+		if State.AutoGoalPowerShot and dist <= 7.5 then
+			local goalPos = findOpponentGoalPos(hrp, ball)
+			if goalPos and (goalPos - hrp.Position).Magnitude <= CONFIG.GoalAutoShootMaxDist then
+				if (now - State.LastAutoShot) >= 0.45 then
+					State.LastAutoShot = now
+					pcall(tiroPotente, goalPos)
 				end
 			end
 		end
-		task.wait(CONFIG.FastLoopInterval)
 	end
-end)
+end))
 
 task.spawn(function()
 	local lastTick = os.clock()
@@ -2252,7 +2071,7 @@ task.spawn(function()
 	while State.Running do
 		local now = os.clock()
 		local elapsed = now - lastTick
-		if elapsed >= 0.25 then
+		if elapsed >= 0.30 then
 			State.FPS = math.clamp(math.floor((frames / elapsed) + 0.5), 1, 240)
 			frames = 0
 			lastTick = now
