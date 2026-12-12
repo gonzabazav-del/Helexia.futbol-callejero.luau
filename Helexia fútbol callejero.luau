@@ -1,4 +1,4 @@
--- Helexia Hub - Update: 0.0.2 (Auto Dive < > ^ + GK Tapada Anticipada + Hitbox Jugador + Botones Sincronizados)
+-- Helexia Hub - Update: 0.0.2 (Quitar Todo El Lag + Auto Dive < > ^ + GK + Reach Jugador)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -18,7 +18,7 @@ local function getGuiParent()
 end
 local parentGui = getGuiParent()
 
-local GUI_NAME = "HelexiaHub_002_AutoDive"
+local GUI_NAME = "HelexiaHub_002_Final"
 local prev = parentGui:FindFirstChild(GUI_NAME)
 if prev then
 	pcall(function()
@@ -51,7 +51,6 @@ local State = {
 	MenuOpen = true,
 	ShotPower = 1.65,
 
-	-- Visibilidad de botones flotantes (controlada por opciones del menú)
 	ShowPowerShotBtn = true,
 	ShowAutoDiveBtn = false,
 	ShowAutoPassBtn = false,
@@ -59,7 +58,6 @@ local State = {
 	ShowChaseBallBtn = false,
 	ShowAutoSlideBtn = false,
 
-	-- Estados ON / OFF
 	AutoDiveEnabled = false,
 	AutoPassAutoMode = false,
 	AutoAutoPassAutoMode = false,
@@ -67,7 +65,6 @@ local State = {
 	AutoGoalPowerShot = true,
 	ChaseBallAutoMode = false,
 
-	-- Visuales y hitboxes (GK + Jugador)
 	BallVisuals = false,
 	BallLandingDrop = false,
 	PlayerVisuals = false,
@@ -79,7 +76,6 @@ local State = {
 	AntiLagAll = false,
 	FOV = 70,
 
-	-- Timers y estado general
 	LastSlide = 0,
 	LastAutoShot = 0,
 	LastDiveSave = 0,
@@ -372,7 +368,6 @@ local function findDirectionalDiveButton(dirName)
 	return bestBtn
 end
 
--- Auto Dive en tiempo real: decide IZQUIERDA (<), DERECHA (>) o CENTRO (^) y se lanza
 local function executeAutoDive(hrp, ball)
 	if not hrp or not isRealGameBall(ball) then return end
 
@@ -386,7 +381,6 @@ local function executeAutoDive(hrp, ball)
 		return
 	end
 
-	-- Posición relativa lateral en el espacio del jugador (X negativo = izquierda, X positivo = derecha)
 	local relNow = hrp.CFrame:PointToObjectSpace(ball.Position)
 	local relPred = hrp.CFrame:PointToObjectSpace(predPos)
 	local lateralX = (math.abs(relPred.X) > math.abs(relNow.X) * 0.7) and relPred.X or relNow.X
@@ -408,13 +402,11 @@ local function executeAutoDive(hrp, ball)
 	State.LastAutoDive = now
 	State.LastDiveDir = dirName
 
-	-- Activa botón nativo del juego (<, > o ^) si existe
 	local nativeBtn = findDirectionalDiveButton(dirName)
 	if nativeBtn then
 		triggerGuiButton(nativeBtn)
 	end
 
-	-- Impulso físico de lanzada en tiempo real hacia la dirección detectada
 	safeCall(function()
 		local diveVec = Vector3.zero
 		local clearDir = Vector3.zero
@@ -444,7 +436,6 @@ local function executeAutoDive(hrp, ball)
 			end
 		end)
 
-		-- Si el balón está dentro del alcance del lanzamiento/atajada, lo tapa y despeja
 		local saveReach = math.max(9.5, State.GKBlockSize * 0.14 + 5.0)
 		if math.min(distNow, distPred) <= saveReach then
 			local speed = math.clamp(vel.Magnitude * 0.80 + 44, 46, 90)
@@ -1098,11 +1089,18 @@ local function setAntiLagAll(enabled)
 		clearHazeAndTint()
 		if enabled then
 			Lighting.GlobalShadows = false
+			Lighting.EnvironmentSpecularScale = 0
+			Lighting.EnvironmentDiffuseScale = 0
 			for _, desc in ipairs(workspace:GetDescendants()) do
 				if desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles") then
 					desc.Enabled = false
 				elseif desc:IsA("BasePart") then
 					desc.CastShadow = false
+					if desc.Material ~= Enum.Material.Neon and desc.Material ~= Enum.Material.ForceField then
+						desc.Material = Enum.Material.SmoothPlastic
+					end
+				elseif desc:IsA("Decal") or desc:IsA("Texture") then
+					desc.Transparency = 1
 				end
 			end
 		else
@@ -2162,7 +2160,7 @@ makeToggleCard(nil, "Bajar gráficos", "Quita neblina, sombras y texturas pesada
 	setLowGraphics(enabled)
 end)
 
-makeToggleCard(nil, "Quitar todo el lag", "Apaga partículas/efectos pesados y limpia neblina", "Quitar lag", false, function(enabled)
+makeToggleCard(nil, "Quitar todo el lag", "Apaga partículas, efectos pesados y limpia neblina", "Quitar lag", false, function(enabled)
 	setAntiLagAll(enabled)
 end)
 
