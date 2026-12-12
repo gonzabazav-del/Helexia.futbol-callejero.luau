@@ -1,4 +1,4 @@
--- Helexia Hub - Update: 0.0.2 (GK Tapada Anticipada + Hitbox Jugador + Botones Sincronizados)
+-- Helexia Hub - Update: 0.0.2 (Auto Dive < > ^ + GK Tapada Anticipada + Hitbox Jugador + Botones Sincronizados)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -18,7 +18,8 @@ local function getGuiParent()
 end
 local parentGui = getGuiParent()
 
-local prev = parentGui:FindFirstChild("HelexiaHub_002_GKPro")
+local GUI_NAME = "HelexiaHub_002_AutoDive"
+local prev = parentGui:FindFirstChild(GUI_NAME)
 if prev then
 	pcall(function()
 		prev:Destroy()
@@ -32,6 +33,8 @@ local CONFIG = {
 	VersionText = "Update: 0.0.2",
 	SlideTriggerDistance = 17.0,
 	SlideCooldown = 0.50,
+	DiveCooldown = 0.14,
+	DiveMaxDistance = 42.0,
 	DefaultFOV = 70,
 	MinHitboxSize = 1,
 	MaxHitboxSize = 100,
@@ -50,12 +53,14 @@ local State = {
 
 	-- Visibilidad de botones flotantes (controlada por opciones del menú)
 	ShowPowerShotBtn = true,
+	ShowAutoDiveBtn = false,
 	ShowAutoPassBtn = false,
 	ShowAutoAutoPassBtn = false,
 	ShowChaseBallBtn = false,
 	ShowAutoSlideBtn = false,
 
 	-- Estados ON / OFF
+	AutoDiveEnabled = false,
 	AutoPassAutoMode = false,
 	AutoAutoPassAutoMode = false,
 	AutoSlideEnabled = false,
@@ -78,6 +83,8 @@ local State = {
 	LastSlide = 0,
 	LastAutoShot = 0,
 	LastDiveSave = 0,
+	LastAutoDive = 0,
+	LastDiveDir = "",
 	Running = true,
 	Loaded = false,
 	GameName = "Fútbol de calle realista",
@@ -273,16 +280,22 @@ local function pushBall(ball, velVec)
 end
 
 -- ==========================================
--- BOTONES NATIVOS DEL JUEGO + JUGADAS
+-- BOTONES NATIVOS DEL JUEGO (<, >, ^) + JUGADAS
 -- ==========================================
 local function triggerGuiButton(btn)
 	if not btn then return false end
 	local ok = pcall(function()
 		if typeof(firesignal) == "function" then
+			if btn.MouseButton1Down then
+				firesignal(btn.MouseButton1Down)
+			end
 			if btn.Activated then
 				firesignal(btn.Activated)
 			elseif btn.MouseButton1Click then
 				firesignal(btn.MouseButton1Click)
+			end
+			if btn.MouseButton1Up then
+				firesignal(btn.MouseButton1Up)
 			end
 		end
 	end)
@@ -291,7 +304,7 @@ end
 
 local function findGameButtonByKeywords(keywords)
 	local pg = player:FindFirstChild("PlayerGui")
-	local hubGui = parentGui:FindFirstChild("HelexiaHub_002_GKPro")
+	local hubGui = parentGui:FindFirstChild(GUI_NAME)
 	if not pg then return nil end
 
 	for _, desc in ipairs(pg:GetDescendants()) do
@@ -311,6 +324,133 @@ local function findGameButtonByKeywords(keywords)
 		end
 	end
 	return nil
+end
+
+local function findDirectionalDiveButton(dirName)
+	local pg = player:FindFirstChild("PlayerGui")
+	local hubGui = parentGui:FindFirstChild(GUI_NAME)
+	if not pg then return nil end
+
+	local targets = {}
+	if dirName == "LEFT" then
+		targets = { "<", "«", "‹", "left", "izq", "diveleft", "jump_left", "l" }
+	elseif dirName == "RIGHT" then
+		targets = { ">", "»", "›", "right", "der", "diveright", "jump_right", "r" }
+	elseif dirName == "CENTER" then
+		targets = { "^", "∧", "up", "center", "centre", "mid", "jump_up", "diveup", "c" }
+	end
+
+	local bestBtn = nil
+	local bestScore = -1
+
+	for _, desc in ipairs(pg:GetDescendants()) do
+		if desc:IsA("GuiButton") and desc.Visible and desc.AbsoluteSize.Magnitude > 6 then
+			if not (hubGui and desc:IsDescendantOf(hubGui)) then
+				local rawTxt = desc:IsA("TextButton") and string.gsub(desc.Text, "%s+", "") or ""
+				local lowTxt = string.lower(rawTxt)
+				local lowName = string.lower(desc.Name)
+				local lowImg = desc:IsA("ImageButton") and string.lower(desc.Image) or ""
+
+				for _, t in ipairs(targets) do
+					local score = 0
+					if rawTxt == t or lowTxt == t then
+						score = 100
+					elseif lowName == t or string.find(lowName, t, 1, true) then
+						score = 70
+					elseif lowImg ~= "" and string.find(lowImg, t, 1, true) then
+						score = 50
+					end
+					if score > bestScore then
+						bestScore = score
+						bestBtn = desc
+					end
+				end
+			end
+		end
+	end
+
+	return bestBtn
+end
+
+-- Auto Dive en tiempo real: decide IZQUIERDA (<), DERECHA (>) o CENTRO (^) y se lanza
+local function executeAutoDive(hrp, ball)
+	if not hrp or not isRealGameBall(ball) then return end
+
+	local now = os.clock()
+	local vel = ball.AssemblyLinearVelocity
+	local predPos = ball.Position + vel * 0.14
+	local distNow = (ball.Position - hrp.Position).Magnitude
+	local distPred = (predPos - hrp.Position).Magnitude
+
+	if math.min(distNow, distPred) > CONFIG.DiveMaxDistance then
+		return
+	end
+
+	-- Posición relativa lateral en el espacio del jugador (X negativo = izquierda, X positivo = derecha)
+	local relNow = hrp.CFrame:PointToObjectSpace(ball.Position)
+	local relPred = hrp.CFrame:PointToObjectSpace(predPos)
+	local lateralX = (math.abs(relPred.X) > math.abs(relNow.X) * 0.7) and relPred.X or relNow.X
+
+	local dirName = "CENTER"
+	local centerThreshold = math.clamp(State.GKBlockSize * 0.065 + 2.4, 2.4, 8.5)
+	if lateralX > centerThreshold then
+		dirName = "RIGHT"
+	elseif lateralX < -centerThreshold then
+		dirName = "LEFT"
+	else
+		dirName = "CENTER"
+	end
+
+	local cd = (dirName == State.LastDiveDir) and (CONFIG.DiveCooldown * 1.4) or CONFIG.DiveCooldown
+	if (now - State.LastAutoDive) < cd then
+		return
+	end
+	State.LastAutoDive = now
+	State.LastDiveDir = dirName
+
+	-- Activa botón nativo del juego (<, > o ^) si existe
+	local nativeBtn = findDirectionalDiveButton(dirName)
+	if nativeBtn then
+		triggerGuiButton(nativeBtn)
+	end
+
+	-- Impulso físico de lanzada en tiempo real hacia la dirección detectada
+	safeCall(function()
+		local diveVec = Vector3.zero
+		local clearDir = Vector3.zero
+
+		if dirName == "RIGHT" then
+			diveVec = hrp.CFrame.RightVector * 52 + Vector3.new(0, 6, 0)
+			clearDir = (hrp.CFrame.RightVector * 0.85 + hrp.CFrame.LookVector * 0.50 + Vector3.new(0, 0.34, 0)).Unit
+		elseif dirName == "LEFT" then
+			diveVec = -hrp.CFrame.RightVector * 52 + Vector3.new(0, 6, 0)
+			clearDir = (-hrp.CFrame.RightVector * 0.85 + hrp.CFrame.LookVector * 0.50 + Vector3.new(0, 0.34, 0)).Unit
+		else
+			local toBall = predPos - hrp.Position
+			local flatToBall = Vector3.new(toBall.X, 0, toBall.Z)
+			local fwd = (flatToBall.Magnitude > 0.3) and flatToBall.Unit or hrp.CFrame.LookVector
+			diveVec = fwd * 44 + Vector3.new(0, 10, 0)
+			clearDir = (fwd * 0.75 + Vector3.new(0, 0.45, 0)).Unit
+		end
+
+		local bv = Instance.new("BodyVelocity")
+		bv.Name = "HelexiaAutoDiveImpulse"
+		bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		bv.Velocity = diveVec
+		bv.Parent = hrp
+		task.delay(0.12, function()
+			if bv and bv.Parent then
+				bv:Destroy()
+			end
+		end)
+
+		-- Si el balón está dentro del alcance del lanzamiento/atajada, lo tapa y despeja
+		local saveReach = math.max(9.5, State.GKBlockSize * 0.14 + 5.0)
+		if math.min(distNow, distPred) <= saveReach then
+			local speed = math.clamp(vel.Magnitude * 0.80 + 44, 46, 90)
+			pushBall(ball, clearDir * speed)
+		end
+	end)
 end
 
 local function findGameSlideButton()
@@ -632,7 +772,6 @@ playerReachPart.CanQuery = false
 playerReachPart.CastShadow = false
 playerReachPart.Parent = nil
 
--- Tapada del GK antes de que el balón pase (estirada hacia el punto de cruce y despeje afuera)
 local function makeGKAnticipatedSave(hrp, ball, interceptPos, sideSign)
 	if not isRealGameBall(ball) then return end
 	if os.clock() - State.LastDiveSave < 0.09 then return end
@@ -652,7 +791,6 @@ local function makeGKAnticipatedSave(hrp, ball, interceptPos, sideSign)
 		local rightVec = hrp.CFrame.RightVector * lateralSign
 		local saveClearDir = (rightVec * 0.85 + hrp.CFrame.LookVector * 0.55 + Vector3.new(0, 0.34, 0)).Unit
 
-		-- Desplaza/lanza el GK hacia la línea de tiro para tapar antes de que entre
 		local diveBv = Instance.new("BodyVelocity")
 		diveBv.Name = "HelexiaGKSaveDive"
 		diveBv.MaxForce = Vector3.new(1e5, 0, 1e5)
@@ -665,14 +803,12 @@ local function makeGKAnticipatedSave(hrp, ball, interceptPos, sideSign)
 			end
 		end)
 
-		-- Tapada / despeje hacia afuera
 		local incomingSpeed = ball.AssemblyLinearVelocity.Magnitude
 		local clearSpeed = math.clamp(incomingSpeed * 0.82 + 44, 46, 90)
 		pushBall(ball, saveClearDir * clearSpeed)
 	end)
 end
 
--- Despeje del jugador cuando el balón entra en su hitbox/reach
 local function makePlayerReachClear(hrp, ball, sideSign)
 	if not isRealGameBall(ball) then return end
 	if os.clock() - State.LastDiveSave < 0.11 then return end
@@ -702,7 +838,6 @@ local function updateGKAndReach()
 	local ballRadius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
 	local distNow = (ball.Position - hrp.Position).Magnitude
 
-	-- 1. Hitbox del Portero (GK 1 a 100): evalúa posición actual y trayectoria futura para tapar antes
 	if State.GKBlockEnabled then
 		safeCall(function()
 			local scale = math.clamp(State.GKBlockSize, CONFIG.MinHitboxSize, CONFIG.MaxHitboxSize)
@@ -711,7 +846,6 @@ local function updateGKAndReach()
 			local depth = 5.5
 			gkBlockPart.Size = Vector3.new(w, h, depth)
 
-			-- Se coloca cubriendo el arco de reacción frente al GK
 			local blockCFrame = hrp.CFrame * CFrame.new(0, h * 0.22, -2.6)
 			gkBlockPart.CFrame = blockCFrame
 			gkBlockPart.Parent = workspace
@@ -736,7 +870,6 @@ local function updateGKAndReach()
 			end
 
 			if not saved then
-				-- Revisión extra por segmento entre posición actual y futura en tiros rápidos
 				local nextPos = ball.Position + vel * 0.18
 				local segDelta = nextPos - ball.Position
 				if segDelta.Magnitude > 0.1 then
@@ -757,7 +890,6 @@ local function updateGKAndReach()
 		end)
 	end
 
-	-- 2. Hitbox del Jugador / Reach (1 a 100): conserva la hitbox del jugador para interceptar/despejar
 	if State.PlayerReachEnabled then
 		safeCall(function()
 			local reachRadius = math.clamp(State.ReachRange, CONFIG.MinReach, CONFIG.MaxReach)
@@ -1052,7 +1184,7 @@ end
 -- INTERFAZ PRINCIPAL + BOTONES FLOTANTES SINCRONIZADOS
 -- ==========================================
 local gui = Instance.new("ScreenGui")
-gui.Name = "HelexiaHub_002_GKPro"
+gui.Name = GUI_NAME
 gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = parentGui
@@ -1142,7 +1274,7 @@ local toggleCardSetters = {}
 local function createCornerLockedButton(namePrefix, baseLabel, initPos, accentColor, isToggleMode, getStateFn, setStateFn, onPulseClick)
 	local btn = Instance.new("TextButton")
 	btn.Name = namePrefix .. "_FloatingBtn"
-	btn.Size = UDim2.fromOffset(114, 38)
+	btn.Size = UDim2.fromOffset(116, 38)
 	btn.Position = initPos
 	btn.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
 	btn.Text = baseLabel
@@ -1245,12 +1377,12 @@ local function createCornerLockedButton(namePrefix, baseLabel, initPos, accentCo
 	}
 end
 
-local setAutoPassState, setAutoAutoPassState, setChaseBallState, setAutoSlideState
+local setAutoDiveState, setAutoPassState, setAutoAutoPassState, setChaseBallState, setAutoSlideState
 
 local powerShotBtn = createCornerLockedButton(
 	"PowerShot",
 	"Tiro potente",
-	UDim2.new(0.73, 0, 0.30, 0),
+	UDim2.new(0.73, 0, 0.24, 0),
 	Color3.fromRGB(72, 219, 148),
 	false,
 	nil,
@@ -1260,10 +1392,27 @@ local powerShotBtn = createCornerLockedButton(
 	end
 )
 
+local autoDiveBtn = createCornerLockedButton(
+	"AutoDive",
+	"Auto Dive <>^",
+	UDim2.new(0.73, 0, 0.36, 0),
+	Color3.fromRGB(72, 219, 148),
+	true,
+	function()
+		return State.AutoDiveEnabled
+	end,
+	function(val, syncCard)
+		if setAutoDiveState then
+			setAutoDiveState(val, syncCard)
+		end
+	end,
+	nil
+)
+
 local autoPassBtn = createCornerLockedButton(
 	"AutoPass",
 	"Auto pase",
-	UDim2.new(0.73, 0, 0.42, 0),
+	UDim2.new(0.73, 0, 0.48, 0),
 	Color3.fromRGB(80, 175, 255),
 	true,
 	function()
@@ -1280,7 +1429,7 @@ local autoPassBtn = createCornerLockedButton(
 local autoAutoPassBtn = createCornerLockedButton(
 	"AutoAutoPass",
 	"Auto auto pase",
-	UDim2.new(0.57, 0, 0.30, 0),
+	UDim2.new(0.57, 0, 0.24, 0),
 	Color3.fromRGB(245, 185, 65),
 	true,
 	function()
@@ -1297,7 +1446,7 @@ local autoAutoPassBtn = createCornerLockedButton(
 local chaseBallBtn = createCornerLockedButton(
 	"ChaseRealBall",
 	"Perseguir balón",
-	UDim2.new(0.57, 0, 0.42, 0),
+	UDim2.new(0.57, 0, 0.36, 0),
 	Color3.fromRGB(80, 210, 255),
 	true,
 	function()
@@ -1314,7 +1463,7 @@ local chaseBallBtn = createCornerLockedButton(
 local autoSlideBtn = createCornerLockedButton(
 	"AutoSlideBtn",
 	"Auto barrida",
-	UDim2.new(0.57, 0, 0.54, 0),
+	UDim2.new(0.57, 0, 0.48, 0),
 	Color3.fromRGB(255, 125, 95),
 	true,
 	function()
@@ -1845,6 +1994,18 @@ end
 -- ==========================================
 -- SETTERS CENTRALIZADOS (OPCIÓN ACTIVA BOTÓN + ESTADO ON / OFF)
 -- ==========================================
+setAutoDiveState = function(val, syncCard)
+	State.AutoDiveEnabled = val
+	if val then
+		State.ShowAutoDiveBtn = true
+		autoDiveBtn.SetVisible(true)
+	end
+	if syncCard and toggleCardSetters["AutoDive"] then
+		toggleCardSetters["AutoDive"](val)
+	end
+	autoDiveBtn.RefreshState()
+end
+
 setAutoPassState = function(val, syncCard)
 	State.AutoPassAutoMode = val
 	if val then
@@ -1896,6 +2057,10 @@ end
 -- ==========================================
 -- PESTAÑA: JUGABILIDAD
 -- ==========================================
+makeToggleCard("AutoDive", "Auto Dive (< > ^)", "Se lanza automático izquierda (<), derecha (>) o centro (^)", "Jugabilidad", false, function(enabled)
+	setAutoDiveState(enabled, false)
+end)
+
 makeToggleCard(nil, "Botón Tiro potente", "Activa o oculta el botón flotante de tiro potente", "Jugabilidad", true, function(enabled)
 	State.ShowPowerShotBtn = enabled
 	powerShotBtn.SetVisible(enabled)
@@ -2098,11 +2263,13 @@ task.spawn(function()
 	State.MenuOpen = true
 
 	powerShotBtn.SetVisible(State.ShowPowerShotBtn)
+	autoDiveBtn.SetVisible(State.ShowAutoDiveBtn)
 	autoPassBtn.SetVisible(State.ShowAutoPassBtn)
 	autoAutoPassBtn.SetVisible(State.ShowAutoAutoPassBtn)
 	chaseBallBtn.SetVisible(State.ShowChaseBallBtn)
 	autoSlideBtn.SetVisible(State.ShowAutoSlideBtn)
 
+	autoDiveBtn.RefreshState()
 	autoPassBtn.RefreshState()
 	autoAutoPassBtn.RefreshState()
 	chaseBallBtn.RefreshState()
@@ -2123,6 +2290,10 @@ task.spawn(function()
 			local ball = getActiveBall()
 			if hrp and isRealGameBall(ball) then
 				local dist = (hrp.Position - ball.Position).Magnitude
+
+				if State.AutoDiveEnabled then
+					pcall(executeAutoDive, hrp, ball)
+				end
 
 				if State.AutoSlideEnabled and dist <= CONFIG.SlideTriggerDistance then
 					pcall(doSlide, false, ball)
